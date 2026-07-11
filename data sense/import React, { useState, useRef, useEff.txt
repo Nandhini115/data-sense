@@ -1,0 +1,321 @@
+import React, { useState, useRef, useEffect } from "react";
+import { Send, Sparkles, User, HelpCircle, Loader2, Play } from "lucide-react";
+import { ChatMessage, DatasetSummary } from "../types";
+
+interface AnalystChatProps {
+  messages: ChatMessage[];
+  onSendMessage: (content: string) => void;
+  isLoading: boolean;
+  summary: DatasetSummary;
+}
+
+const CHAT_PROMPTS = [
+  "What are the most prominent trends in this dataset?",
+  "Check for correlations or dependencies between columns.",
+  "Identify anomalies or outliers that seem suspicious.",
+  "Segment this dataset into meaningful groups."
+];
+
+export default function AnalystChat({ messages, onSendMessage, isLoading, summary }: AnalystChatProps) {
+  const [input, setInput] = useState("");
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isLoading]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!input.trim() || isLoading) return;
+    onSendMessage(input.trim());
+    setInput("");
+  };
+
+  const handleSuggestionClick = (prompt: string) => {
+    if (isLoading) return;
+    onSendMessage(prompt);
+  };
+
+  // Safe custom markdown text formatter to make headers, lists, and tables look incredible in the response
+  const formatMarkdown = (text: string) => {
+    const lines = text.split("\n");
+    let inTable = false;
+    let tableRows: string[][] = [];
+    const formattedElements: React.ReactNode[] = [];
+
+    const parseInlineStyles = (txt: string) => {
+      // Bold formatter **bold**
+      const parts = txt.split(/\*\*([^*]+)\*\*/g);
+      return parts.map((part, i) => {
+        if (i % 2 === 1) {
+          return <strong key={i} className="font-semibold text-indigo-300">{part}</strong>;
+        }
+        return part;
+      });
+    };
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx].trim();
+
+      // Check if it's a table row (contains | )
+      if (line.startsWith("|") && line.endsWith("|")) {
+        inTable = true;
+        const cols = line.split("|").map(c => c.trim()).filter((_, colIdx, arr) => colIdx > 0 && colIdx < arr.length - 1);
+        
+        // Skip separator line e.g., |---|---|
+        if (cols.every(c => c.match(/^-+$/))) {
+          continue;
+        }
+        tableRows.push(cols);
+        continue;
+      } else {
+        if (inTable && tableRows.length > 0) {
+          // Render the table
+          const headers = tableRows[0];
+          const bodyRows = tableRows.slice(1);
+          formattedElements.push(
+            <div key={`table-${idx}`} className="overflow-x-auto my-3 border border-slate-800 rounded-lg shadow-sm">
+              <table className="w-full text-left text-[11px] border-collapse bg-slate-900">
+                <thead>
+                  <tr className="bg-slate-800/80 border-b border-slate-800 font-semibold text-slate-300">
+                    {headers.map((h, hIdx) => (
+                      <th key={hIdx} className="p-2.5">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800 text-slate-300">
+                  {bodyRows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-slate-800/30">
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="p-2.5 font-mono">{cell}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+          inTable = false;
+          tableRows = [];
+        }
+      }
+
+      // Render standard headers
+      if (line.startsWith("###")) {
+        formattedElements.push(
+          <h5 key={idx} className="text-xs font-bold text-slate-100 mt-4 mb-2 uppercase tracking-wider flex items-center gap-1.5">
+            <span className="w-1 h-3.5 bg-indigo-500 rounded-full"></span>
+            {parseInlineStyles(line.replace("###", "").trim())}
+          </h5>
+        );
+      } else if (line.startsWith("##")) {
+        formattedElements.push(
+          <h4 key={idx} className="text-sm font-bold text-indigo-400 mt-5 mb-2.5 flex items-center gap-1.5">
+            {parseInlineStyles(line.replace("##", "").trim())}
+          </h4>
+        );
+      } else if (line.startsWith("#")) {
+        formattedElements.push(
+          <h3 key={idx} className="text-base font-bold text-indigo-300 mt-6 mb-3">
+            {parseInlineStyles(line.replace("#", "").trim())}
+          </h3>
+        );
+      }
+      // Bullet items
+      else if (line.startsWith("-") || line.startsWith("*")) {
+        formattedElements.push(
+          <div key={idx} className="flex gap-2 text-xs text-slate-300 ml-2.5 my-1 leading-relaxed">
+            <span className="text-indigo-400">•</span>
+            <span className="flex-1">{parseInlineStyles(line.substring(1).trim())}</span>
+          </div>
+        );
+      }
+      // Number lists
+      else if (line.match(/^\d+\./)) {
+        const match = line.match(/^(\d+)\.(.*)/);
+        const num = match ? match[1] : "1";
+        const content = match ? match[2] : line;
+        formattedElements.push(
+          <div key={idx} className="flex gap-2 text-xs text-slate-300 ml-2.5 my-1 leading-relaxed">
+            <span className="text-indigo-400 font-bold font-mono">{num}.</span>
+            <span className="flex-1">{parseInlineStyles(content.trim())}</span>
+          </div>
+        );
+      }
+      // Blank lines
+      else if (line === "") {
+        formattedElements.push(<div key={idx} className="h-2" />);
+      }
+      // Paragraph lines
+      else {
+        formattedElements.push(
+          <p key={idx} className="text-xs text-slate-300 leading-relaxed my-1.5">
+            {parseInlineStyles(line)}
+          </p>
+        );
+      }
+    }
+
+    // Edge case: Render any remaining table rows if message finishes with a table
+    if (inTable && tableRows.length > 0) {
+      const headers = tableRows[0];
+      const bodyRows = tableRows.slice(1);
+      formattedElements.push(
+        <div key="table-end" className="overflow-x-auto my-3 border border-slate-800 rounded-lg shadow-sm">
+          <table className="w-full text-left text-[11px] border-collapse bg-slate-900">
+            <thead>
+              <tr className="bg-slate-800/80 border-b border-slate-800 font-semibold text-slate-300">
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx} className="p-2.5">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800 text-slate-300">
+              {bodyRows.map((row, rIdx) => (
+                <tr key={rIdx} className="hover:bg-slate-800/30">
+                  {row.map((cell, cIdx) => (
+                    <td key={cIdx} className="p-2.5 font-mono">{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    return formattedElements;
+  };
+
+  return (
+    <div id="analyst-chat-container" className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+      {/* Suggestions and Context rail */}
+      <div className="lg:col-span-1 bg-slate-900/50 border border-slate-800 rounded-xl p-5 shadow-sm h-fit space-y-6">
+        <div>
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 mb-3.5">
+            <Sparkles className="text-indigo-400" size={13} />
+            <span>Interactive Suggestions</span>
+          </h4>
+          <div className="space-y-2">
+            {CHAT_PROMPTS.map((prompt, i) => (
+              <button
+                key={i}
+                id={`btn-chat-prompt-${i}`}
+                onClick={() => handleSuggestionClick(prompt)}
+                disabled={isLoading}
+                className="w-full text-left p-3 rounded-lg border border-slate-800 hover:border-indigo-500/50 bg-slate-950 hover:bg-indigo-950/20 text-slate-300 hover:text-indigo-300 text-xs font-medium transition-all flex items-start gap-2 disabled:opacity-40"
+              >
+                <HelpCircle size={14} className="mt-0.5 text-slate-500 shrink-0" />
+                <span>{prompt}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Current contextual constraints */}
+        <div className="border-t border-slate-800 pt-4 text-[11px] text-slate-500 space-y-2">
+          <p className="font-semibold text-slate-400">Analysis Context:</p>
+          <ul className="list-disc list-inside space-y-1">
+            <li>Rows: <strong className="text-slate-300 font-mono">{summary.rowCount}</strong></li>
+            <li>Cols: <strong className="text-slate-300 font-mono">{summary.columnCount}</strong></li>
+            <li>Hygiene: <strong className="text-slate-300 font-mono">{summary.duplicateCount === 0 ? "Clean" : "Duplicates Found"}</strong></li>
+          </ul>
+        </div>
+      </div>
+
+      {/* Actual Message Box */}
+      <div className="lg:col-span-3 flex flex-col h-[520px] bg-slate-900/50 border border-slate-800 rounded-xl shadow-sm overflow-hidden">
+        {/* Chat Header */}
+        <div className="bg-slate-900/80 backdrop-blur border-b border-slate-800 p-4 flex items-center gap-3 shrink-0">
+          <div className="w-8 h-8 rounded-full bg-indigo-600 flex items-center justify-center text-white text-xs font-bold font-mono shadow-md">
+            DS
+          </div>
+          <div>
+            <h3 className="text-xs font-bold text-slate-100">Consult DataSense Agent</h3>
+            <p className="text-[10px] text-emerald-400 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span>Expert Mode Online</span>
+            </p>
+          </div>
+        </div>
+
+        {/* Conversation Streams */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-950/40">
+          {messages.map((msg) => {
+            const isAI = msg.role === "assistant";
+            return (
+              <div
+                key={msg.id}
+                className={`flex gap-3.5 max-w-[85%] ${isAI ? "mr-auto" : "ml-auto flex-row-reverse"}`}
+              >
+                {/* Logo / User badge */}
+                <div
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                    isAI ? "bg-indigo-950/80 text-indigo-400 border border-indigo-900" : "bg-slate-800 text-slate-300 border border-slate-700"
+                  }`}
+                >
+                  {isAI ? "DS" : <User size={12} />}
+                </div>
+
+                <div
+                  className={`p-3.5 rounded-2xl border ${
+                    isAI
+                      ? "bg-slate-900/90 border-slate-800 text-slate-300 rounded-tl-none shadow-sm"
+                      : "bg-indigo-600 border-indigo-500 text-slate-100 rounded-tr-none shadow-lg shadow-indigo-500/15"
+                  }`}
+                >
+                  {isAI ? (
+                    <div className="space-y-1.5">{formatMarkdown(msg.content)}</div>
+                  ) : (
+                    <p className="text-xs leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                  )}
+                  <span className={`text-[9px] block mt-2 text-right ${isAI ? "text-slate-500" : "text-indigo-300"}`}>
+                    {msg.timestamp}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+
+          {isLoading && (
+            <div className="flex gap-3.5 mr-auto max-w-[80%]">
+              <div className="w-7 h-7 rounded-full bg-indigo-950/80 text-indigo-400 border border-indigo-900 flex items-center justify-center text-[10px] font-bold shrink-0">
+                DS
+              </div>
+              <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl rounded-tl-none shadow-sm text-xs text-slate-400 flex items-center gap-2">
+                <Loader2 size={14} className="animate-spin text-indigo-400" />
+                <span>DataSense is calculating insights...</span>
+              </div>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Input Bar */}
+        <form onSubmit={handleSubmit} className="p-4 border-t border-slate-800 bg-slate-900 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <input
+              id="input-chat-query"
+              type="text"
+              placeholder="Ask DataSense to segment users, find correlations, run standard regressions..."
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              disabled={isLoading}
+              className="flex-1 bg-slate-950 pl-4 pr-3 py-2.5 border border-slate-800 text-slate-200 text-xs rounded-xl outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 disabled:opacity-50"
+            />
+            <button
+              id="btn-chat-send"
+              type="submit"
+              disabled={!input.trim() || isLoading}
+              className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-lg shadow-indigo-500/20 disabled:opacity-45 disabled:hover:bg-indigo-600"
+            >
+              <Send size={13} />
+              <span>Send</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
